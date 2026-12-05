@@ -1,7 +1,7 @@
 # photo-uploader
 
 Upload and storage endpoint for screenshot and photo apps, running on a Cloudflare Worker with images in R2.
-Images are served at `https://img.example.com/img/<id>.<ext>`. The `workers.dev` address is disabled.
+Images are served from the Worker at `/img/<id>.<ext>`.
 
 ## API
 
@@ -31,14 +31,14 @@ openssl rand -base64 32 | tr -d '/+=' | npx wrangler secret put UPLOAD_KEY
 npm run deploy
 ```
 
-To deploy with your own domain, Worker or bucket names without committing them, copy `wrangler.jsonc` to `wrangler.local.jsonc` (gitignored) and edit it. `npm run deploy` uses it when it exists.
+To deploy with your own Worker or bucket names, a custom domain or other settings without committing them, copy `wrangler.jsonc` to `wrangler.local.jsonc` (gitignored) and edit it. `npm run deploy` uses it when it exists.
 
 ## Connecting an app
 
 Point any screenshot or photo app that supports a custom upload URL at:
 
 ```
-https://img.example.com/upload?key=KEY
+https://<your-worker-host>/upload?key=KEY
 ```
 
 The app must send the image as multipart field `file`. The reply body is `SUCCESS: <url>` or `ERR: <reason>`.
