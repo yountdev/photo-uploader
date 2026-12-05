@@ -1,14 +1,15 @@
 # photo-uploader
 
 Upload and storage endpoint for screenshot and photo apps, running on a Cloudflare Worker with images in R2.
-Images are served at `https://img.example.com/img/<id>.<ext>`.
+Images are served at `https://img.example.com/img/<id>.<ext>`. The `workers.dev` address is disabled.
 
 ## API
 
 | Method | Path | Auth | Purpose |
 |---|---|---|---|
 | `POST` | `/upload?key=KEY` | yes | Multipart field `file`. Replies `SUCCESS: <url>` or `ERR: <reason>` |
-| `GET` | `/img/<id>.<ext>` | no | Serve the image |
+| `GET` | `/img/<id>.<ext>` | no | In a browser tab: viewer page with upload date. Embedded, unfurled or curl: the image |
+| `GET` | `/img/<id>.<ext>?raw` | no | Always the image |
 | `POST` | `/img/<id>.<ext>/keep?key=KEY` | yes | Pin it so it never expires |
 | `DELETE` | `/img/<id>.<ext>?key=KEY` | yes | Delete it |
 

@@ -63,6 +63,32 @@ describe("serve", () => {
 	});
 });
 
+describe("viewer", () => {
+	const nav = { headers: { "sec-fetch-dest": "document", accept: "text/html,*/*" } };
+
+	it("serves an HTML viewer to a browser tab, with the upload date", async () => {
+		const name = await uploadedName();
+		const res = await call(`/img/${name}`, nav);
+		expect(res.status).toBe(200);
+		expect(res.headers.get("content-type")).toMatch(/^text\/html/);
+		const html = await res.text();
+		expect(html).toContain(`<img src="/img/${name}?raw"`);
+		expect(html).toMatch(/Uploaded [A-Z][a-z]+ \d{1,2}, \d{4}/);
+	});
+
+	it("serves the image to <img> embeds and to ?raw", async () => {
+		const name = await uploadedName();
+		const embed = await call(`/img/${name}`, { headers: { "sec-fetch-dest": "image", accept: "image/*" } });
+		expect(embed.headers.get("content-type")).toBe("image/png");
+		const raw = await call(`/img/${name}?raw`, nav);
+		expect(raw.headers.get("content-type")).toBe("image/png");
+	});
+
+	it("404s the viewer for unknown images", async () => {
+		expect((await call("/img/AAAAAAAA.png", nav)).status).toBe(404);
+	});
+});
+
 describe("keep & delete", () => {
 	it("moves an image from tmp/ to keep/ and still serves it", async () => {
 		const name = await uploadedName();

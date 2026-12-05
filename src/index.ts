@@ -2,7 +2,8 @@
  * Image upload endpoint for screenshot and photo apps.
  *
  *   POST   /upload?key=SECRET      multipart field "file" -> "SUCCESS: <url>" | "ERR: <reason>"
- *   GET    /img/<id>.<ext>         serve image (public)
+ *   GET    /img/<id>.<ext>         browser tab: HTML viewer; embeds/bots/curl: the image (public)
+ *   GET    /img/<id>.<ext>?raw     always the image
  *   POST   /img/<id>.<ext>/keep?key=SECRET   pin: exempt from 30-day expiry
  *   DELETE /img/<id>.<ext>?key=SECRET        delete
  *
@@ -88,7 +89,96 @@ async function findObject(env: Env, name: string): Promise<string | null> {
 	return null;
 }
 
-async function handleGet(request: Request, env: Env, name: string): Promise<Response> {
+/**
+ * A top-level browser navigation gets the HTML viewer; <img> embeds, unfurl bots,
+ * curl and `?raw` get the image bytes. Same URL either way.
+ */
+export function wantsViewer(request: Request, url: URL): boolean {
+	if (url.searchParams.has("raw")) return false;
+	const dest = request.headers.get("sec-fetch-dest");
+	if (dest) return dest === "document";
+	return (request.headers.get("accept") ?? "").includes("text/html");
+}
+
+export function formatDate(date: Date, timeZone: string | undefined): string {
+	const opts: Intl.DateTimeFormatOptions = { year: "numeric", month: "long", day: "numeric" };
+	try {
+		return date.toLocaleDateString("en-US", { ...opts, timeZone });
+	} catch {
+		return date.toLocaleDateString("en-US", { ...opts, timeZone: "UTC" });
+	}
+}
+
+/** `name` is pre-validated against NAME_RE (alphanumerics + extension), so it is HTML-safe. */
+function viewerPage(name: string, uploaded: Date, dateLabel: string, origin: string): string {
+	const raw = `/img/${name}?raw`;
+	return `<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>${name}</title>
+<meta name="robots" content="noindex">
+<meta property="og:type" content="website">
+<meta property="og:title" content="${name}">
+<meta property="og:image" content="${origin}${raw}">
+<meta name="twitter:card" content="summary_large_image">
+<style>
+:root { color-scheme: dark; --bg: #121212; --fg: #e8e6e3; --dim: #8a8784; --line: #262626; }
+* { box-sizing: border-box; margin: 0; }
+html, body { height: 100%; }
+body { display: grid; grid-template-rows: 1fr auto; background: var(--bg); color: var(--fg);
+	font: 14px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif; }
+main { display: grid; place-items: center; padding: 24px; min-height: 0; }
+.frame { max-width: 100%; max-height: calc(100vh - 110px); line-height: 0; border-radius: 6px; overflow: hidden;
+	box-shadow: 0 0 0 1px var(--line), 0 12px 40px rgb(0 0 0 / .45);
+	background: repeating-conic-gradient(#1c1c1c 0 25%, #232323 0 50%) 0 0 / 16px 16px; }
+.frame img { display: block; max-width: 100%; max-height: calc(100vh - 110px); width: auto; height: auto; }
+footer { display: flex; align-items: center; gap: 20px; padding: 14px 24px; border-top: 1px solid var(--line);
+	font: 12px/1 ui-monospace, "SF Mono", Menlo, monospace; color: var(--dim); }
+footer .name { color: var(--fg); }
+footer .spacer { flex: 1; }
+footer a { color: var(--dim); text-decoration: none; }
+footer a:hover { color: var(--fg); }
+@media (max-width: 520px) { footer { flex-wrap: wrap; gap: 10px 16px; } footer .spacer { flex-basis: 100%; height: 0; } }
+</style>
+</head>
+<body>
+<main><a class="frame" href="${raw}"><img src="${raw}" alt="${name}"></a></main>
+<footer>
+	<span class="name">${name}</span>
+	<time datetime="${uploaded.toISOString()}">Uploaded ${dateLabel}</time>
+	<span class="spacer"></span>
+	<a href="${raw}">Original</a>
+	<a href="${raw}" download="${name}">Download</a>
+</footer>
+</body>
+</html>`;
+}
+
+async function handleViewer(request: Request, env: Env, url: URL, name: string): Promise<Response> {
+	for (const key of [`keep/${name}`, `tmp/${name}`]) {
+		const obj = await env.BUCKET.head(key);
+		if (!obj) continue;
+		const tz = (request.cf?.timezone as string | undefined) ?? "UTC";
+		const html = viewerPage(name, obj.uploaded, formatDate(obj.uploaded, tz), url.origin);
+		return new Response(request.method === "HEAD" ? null : html, {
+			headers: {
+				"content-type": "text/html; charset=utf-8",
+				"cache-control": "private, max-age=300",
+				vary: "Accept, Sec-Fetch-Dest",
+				"x-content-type-options": "nosniff",
+				"referrer-policy": "no-referrer",
+				"content-security-policy":
+					"default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+			},
+		});
+	}
+	return text("Not found", 404);
+}
+
+async function handleGet(request: Request, env: Env, url: URL, name: string): Promise<Response> {
+	if (wantsViewer(request, url)) return handleViewer(request, env, url, name);
 	for (const key of [`keep/${name}`, `tmp/${name}`]) {
 		const obj = await env.BUCKET.get(key, { onlyIf: request.headers });
 		if (obj === null) continue;
@@ -96,6 +186,7 @@ async function handleGet(request: Request, env: Env, name: string): Promise<Resp
 		obj.writeHttpMetadata(headers);
 		headers.set("etag", obj.httpEtag);
 		headers.set("cache-control", "public, max-age=86400");
+		headers.set("vary", "Accept, Sec-Fetch-Dest");
 		headers.set("x-content-type-options", "nosniff");
 		headers.set("content-security-policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'");
 		if (!("body" in obj)) return new Response(null, { status: 304, headers });
@@ -145,7 +236,7 @@ export default {
 				if (!(await authed())) return err("Unauthorized", 401);
 				return handleKeep(env, name);
 			}
-			if (method === "GET" || method === "HEAD") return handleGet(request, env, name);
+			if (method === "GET" || method === "HEAD") return handleGet(request, env, url, name);
 			if (method === "DELETE") {
 				if (!(await authed())) return err("Unauthorized", 401);
 				return handleDelete(env, name);
