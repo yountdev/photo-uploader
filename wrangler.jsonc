@@ -1,0 +1,12 @@
+{
+	"$schema": "node_modules/wrangler/config-schema.json",
+	"name": "photo-uploader",
+	"main": "src/index.ts",
+	"compatibility_date": "2026-12-01",
+	"observability": { "enabled": true },
+	"r2_buckets": [{ "binding": "BUCKET", "bucket_name": "photo-uploads" }],
+	"workers_dev": true,
+	// Enable once img.example.com is an active Cloudflare zone:
+	// "routes": [{ "pattern": "img.example.com", "custom_domain": true }]
+	// Secret (not in this file): UPLOAD_KEY — set with `npx wrangler secret put UPLOAD_KEY`
+}
