@@ -25,7 +25,7 @@ New uploads are stored under `tmp/` in the `photo-uploads` bucket. An R2 lifecyc
 npm install
 npx wrangler login
 npx wrangler r2 bucket create photo-uploads
-npx wrangler r2 bucket lifecycle add photo-uploads expire-tmp tmp/ --expire-days 30
+npx wrangler r2 bucket lifecycle add photo-uploads expire-tmp-30d tmp/ --expire-days 30
 openssl rand -base64 32 | tr -d '/+=' | npx wrangler secret put UPLOAD_KEY
 npm run deploy
 ```

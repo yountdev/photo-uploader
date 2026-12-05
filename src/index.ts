@@ -108,7 +108,8 @@ async function handleKeep(env: Env, name: string): Promise<Response> {
 	if (await env.BUCKET.head(`keep/${name}`)) return text(`OK: already kept`);
 	const obj = await env.BUCKET.get(`tmp/${name}`);
 	if (!obj) return err("Not found", 404);
-	await env.BUCKET.put(`keep/${name}`, obj.body, {
+	// Buffer: R2 put() needs a known length; images are capped at 25 MB.
+	await env.BUCKET.put(`keep/${name}`, await obj.arrayBuffer(), {
 		httpMetadata: obj.httpMetadata,
 		customMetadata: obj.customMetadata,
 	});
