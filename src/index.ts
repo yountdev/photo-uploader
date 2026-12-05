@@ -1,17 +1,3 @@
-/**
- * Image upload endpoint for screenshot and photo apps.
- *
- *   POST   /upload?key=SECRET      multipart field "file" -> "SUCCESS: <url>" | "ERR: <reason>"
- *   GET    /img/<id>.<ext>         browser tab: HTML viewer; embeds/bots/curl: the image (public)
- *   GET    /img/<id>.<ext>?raw     always the image
- *   POST   /img/<id>.<ext>/keep?key=SECRET   pin: exempt from 30-day expiry
- *   DELETE /img/<id>.<ext>?key=SECRET        delete
- *
- * Storage layout in R2:
- *   tmp/<id>.<ext>   default; removed by an R2 lifecycle rule after 30 days
- *   keep/<id>.<ext>  pinned; never expires
- */
-
 const MAX_BYTES = 25 * 1024 * 1024;
 const ID_LENGTH = 8;
 const ID_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
@@ -19,7 +5,6 @@ const NAME_RE = /^[A-Za-z0-9]{4,32}\.(png|jpg|gif|webp)$/;
 
 type ImageType = { ext: string; mime: string };
 
-/** Identify the image by its magic bytes; the client-supplied MIME type is ignored. */
 export function detectImageType(bytes: Uint8Array): ImageType | null {
 	const starts = (sig: number[], offset = 0) => sig.every((b, i) => bytes[offset + i] === b);
 	if (starts([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) return { ext: "png", mime: "image/png" };
@@ -89,10 +74,6 @@ async function findObject(env: Env, name: string): Promise<string | null> {
 	return null;
 }
 
-/**
- * A top-level browser navigation gets the HTML viewer; <img> embeds, unfurl bots,
- * curl and `?raw` get the image bytes. Same URL either way.
- */
 export function wantsViewer(request: Request, url: URL): boolean {
 	if (url.searchParams.has("raw")) return false;
 	const dest = request.headers.get("sec-fetch-dest");
