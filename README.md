@@ -31,6 +31,8 @@ openssl rand -base64 32 | tr -d '/+=' | npx wrangler secret put UPLOAD_KEY
 npm run deploy
 ```
 
+To deploy with your own domain, Worker or bucket names without committing them, copy `wrangler.jsonc` to `wrangler.local.jsonc` (gitignored) and edit it. `npm run deploy` uses it when it exists.
+
 ## Connecting an app
 
 Point any screenshot or photo app that supports a custom upload URL at:
