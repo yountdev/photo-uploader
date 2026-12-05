@@ -44,6 +44,43 @@ describe("upload", () => {
 		const res = await call("/upload?key=test-key", { method: "POST", body: new FormData() });
 		expect(res.status).toBe(400);
 	});
+
+	it("rejects a request with no body", async () => {
+		const res = await call("/upload?key=test-key", { method: "POST" });
+		expect(res.status).toBe(400);
+	});
+
+	it("accepts the key in an Authorization or X-Upload-Key header", async () => {
+		for (const headers of [{ authorization: "Bearer test-key" }, { "x-upload-key": "test-key" }] as Record<string, string>[]) {
+			const form = new FormData();
+			form.append("file", new File([PNG], "shot.png"));
+			const res = await call("/upload", { method: "POST", body: form, headers });
+			expect(res.status).toBe(200);
+		}
+	});
+
+	it("caps bodies sent without a Content-Length", async () => {
+		const chunk = new Uint8Array(1024 * 1024);
+		let sent = 0;
+		const body = new ReadableStream<Uint8Array>({
+			pull(controller) {
+				if (sent++ < 27) controller.enqueue(chunk);
+				else controller.close();
+			},
+		});
+		const res = await call("/upload?key=test-key", {
+			method: "POST",
+			body,
+			headers: { "content-type": "multipart/form-data; boundary=x" },
+		});
+		expect(res.status).toBe(413);
+	});
+
+	it("stores the upload time in metadata", async () => {
+		const name = await uploadedName();
+		const obj = await env.BUCKET.head(`tmp/${name}`);
+		expect(Date.parse(obj!.customMetadata!.uploadedAt)).not.toBeNaN();
+	});
 });
 
 describe("serve", () => {
@@ -54,6 +91,18 @@ describe("serve", () => {
 		expect(res.headers.get("content-type")).toBe("image/png");
 		expect(res.headers.get("x-content-type-options")).toBe("nosniff");
 		expect(new Uint8Array(await res.arrayBuffer())).toEqual(PNG);
+	});
+
+	it("caches images briefly", async () => {
+		const name = await uploadedName();
+		expect((await call(`/img/${name}`)).headers.get("cache-control")).toBe("public, max-age=300");
+	});
+
+	it("answers a matching If-None-Match with 304 and a stale If-Match with 412", async () => {
+		const name = await uploadedName();
+		const etag = (await call(`/img/${name}`)).headers.get("etag")!;
+		expect((await call(`/img/${name}`, { headers: { "if-none-match": etag } })).status).toBe(304);
+		expect((await call(`/img/${name}`, { headers: { "if-match": '"stale"' } })).status).toBe(412);
 	});
 
 	it("404s unknown images and malformed paths", async () => {
@@ -84,6 +133,15 @@ describe("viewer", () => {
 		expect(raw.headers.get("content-type")).toBe("image/png");
 	});
 
+	it("shows the stored upload date, not the object's write time", async () => {
+		await env.BUCKET.put("keep/Dated123.png", PNG, {
+			httpMetadata: { contentType: "image/png" },
+			customMetadata: { uploadedAt: "2020-01-15T12:00:00Z" },
+		});
+		const html = await (await call("/img/Dated123.png", nav)).text();
+		expect(html).toContain("Uploaded January 15, 2020");
+	});
+
 	it("404s the viewer for unknown images", async () => {
 		expect((await call("/img/AAAAAAAA.png", nav)).status).toBe(404);
 	});
@@ -97,6 +155,24 @@ describe("keep & delete", () => {
 		expect(await env.BUCKET.head(`tmp/${name}`)).toBeNull();
 		expect(await env.BUCKET.head(`keep/${name}`)).not.toBeNull();
 		expect((await call(`/img/${name}`)).status).toBe(200);
+		expect((await env.BUCKET.head(`keep/${name}`))!.customMetadata!.uploadedAt).toBeTruthy();
+	});
+
+	it("removes a leftover tmp/ copy when the image is already kept", async () => {
+		await env.BUCKET.put("keep/Twice123.png", PNG);
+		await env.BUCKET.put("tmp/Twice123.png", PNG);
+		const res = await call("/img/Twice123.png/keep?key=test-key", { method: "POST" });
+		expect(res.status).toBe(200);
+		expect(await env.BUCKET.head("tmp/Twice123.png")).toBeNull();
+	});
+
+	it("delete removes both copies", async () => {
+		await env.BUCKET.put("keep/Both1234.png", PNG);
+		await env.BUCKET.put("tmp/Both1234.png", PNG);
+		expect((await call("/img/Both1234.png?key=test-key", { method: "DELETE" })).status).toBe(200);
+		expect(await env.BUCKET.head("keep/Both1234.png")).toBeNull();
+		expect(await env.BUCKET.head("tmp/Both1234.png")).toBeNull();
+		expect((await call("/img/Both1234.png?key=test-key", { method: "DELETE" })).status).toBe(404);
 	});
 
 	it("requires the key to keep or delete", async () => {

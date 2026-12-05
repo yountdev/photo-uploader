@@ -2,6 +2,8 @@ const MAX_BYTES = 25 * 1024 * 1024;
 const ID_LENGTH = 8;
 const ID_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789";
 const NAME_RE = /^[A-Za-z0-9]{4,32}\.(png|jpg|gif|webp)$/;
+const BODY_CAP = MAX_BYTES + 64 * 1024;
+const IMAGE_CACHE = "public, max-age=300";
 
 type ImageType = { ext: string; mime: string };
 
@@ -40,13 +42,52 @@ const text = (body: string, status = 200) =>
 	new Response(body + "\n", { status, headers: { "content-type": "text/plain; charset=utf-8" } });
 const err = (msg: string, status: number) => text(`ERR: ${msg}`, status);
 
+export function requestKey(request: Request, url: URL): string | null {
+	const auth = request.headers.get("authorization");
+	if (auth?.startsWith("Bearer ")) return auth.slice(7);
+	return request.headers.get("x-upload-key") ?? url.searchParams.get("key");
+}
+
+async function readCapped(body: ReadableStream<Uint8Array>, cap: number): Promise<Uint8Array | null> {
+	const reader = body.getReader();
+	const chunks: Uint8Array[] = [];
+	let total = 0;
+	for (;;) {
+		const { done, value } = await reader.read();
+		if (done) break;
+		total += value.byteLength;
+		if (total > cap) {
+			await reader.cancel();
+			return null;
+		}
+		chunks.push(value);
+	}
+	const out = new Uint8Array(total);
+	let offset = 0;
+	for (const c of chunks) {
+		out.set(c, offset);
+		offset += c.byteLength;
+	}
+	return out;
+}
+
+async function unusedName(env: Env, ext: string): Promise<string> {
+	for (;;) {
+		const name = `${randomId()}.${ext}`;
+		const [kept, tmp] = await Promise.all([env.BUCKET.head(`keep/${name}`), env.BUCKET.head(`tmp/${name}`)]);
+		if (!kept && !tmp) return name;
+	}
+}
+
 async function handleUpload(request: Request, env: Env, url: URL): Promise<Response> {
-	const len = Number(request.headers.get("content-length") ?? 0);
-	if (len > MAX_BYTES + 64 * 1024) return err("File too large (max 25 MB)", 413);
+	const tooLarge = () => err("File too large (max 25 MB)", 413);
+	if (Number(request.headers.get("content-length")) > BODY_CAP) return tooLarge();
+	const body = request.body ? await readCapped(request.body, BODY_CAP) : new Uint8Array();
+	if (body === null) return tooLarge();
 
 	let form: FormData;
 	try {
-		form = await request.formData();
+		form = await new Response(body, { headers: { "content-type": request.headers.get("content-type") ?? "" } }).formData();
 	} catch {
 		return err("Expected multipart/form-data with a 'file' field", 400);
 	}
@@ -59,19 +100,12 @@ async function handleUpload(request: Request, env: Env, url: URL): Promise<Respo
 	const type = detectImageType(bytes);
 	if (!type) return err("Unsupported file type (png, jpg, gif, webp only)", 415);
 
-	const name = `${randomId()}.${type.ext}`;
+	const name = await unusedName(env, type.ext);
 	await env.BUCKET.put(`tmp/${name}`, bytes, {
 		httpMetadata: { contentType: type.mime },
-		customMetadata: { originalName: file.name.slice(0, 200) },
+		customMetadata: { originalName: file.name.slice(0, 200), uploadedAt: new Date().toISOString() },
 	});
 	return text(`SUCCESS: ${url.origin}/img/${name}`);
-}
-
-async function findObject(env: Env, name: string): Promise<string | null> {
-	for (const key of [`keep/${name}`, `tmp/${name}`]) {
-		if (await env.BUCKET.head(key)) return key;
-	}
-	return null;
 }
 
 export function wantsViewer(request: Request, url: URL): boolean {
@@ -79,6 +113,23 @@ export function wantsViewer(request: Request, url: URL): boolean {
 	const dest = request.headers.get("sec-fetch-dest");
 	if (dest) return dest === "document";
 	return (request.headers.get("accept") ?? "").includes("text/html");
+}
+
+export function uploadedAt(obj: R2Object): Date {
+	const stored = new Date(obj.customMetadata?.uploadedAt ?? NaN);
+	return Number.isNaN(stored.getTime()) ? obj.uploaded : stored;
+}
+
+export function preconditionStatus(headers: Headers, obj: R2Object): 304 | 412 {
+	const ifMatch = headers.get("if-match");
+	if (ifMatch !== null) {
+		const tags = ifMatch.split(",").map((t) => t.trim());
+		if (!tags.includes("*") && !tags.includes(obj.httpEtag)) return 412;
+	} else {
+		const since = Date.parse(headers.get("if-unmodified-since") ?? "");
+		if (Math.floor(obj.uploaded.getTime() / 1000) * 1000 > since) return 412;
+	}
+	return 304;
 }
 
 export function formatDate(date: Date, timeZone: string | undefined): string {
@@ -142,7 +193,8 @@ async function handleViewer(request: Request, env: Env, url: URL, name: string):
 		const obj = await env.BUCKET.head(key);
 		if (!obj) continue;
 		const tz = (request.cf?.timezone as string | undefined) ?? "UTC";
-		const html = viewerPage(name, obj.uploaded, formatDate(obj.uploaded, tz), url.origin);
+		const uploaded = uploadedAt(obj);
+		const html = viewerPage(name, uploaded, formatDate(uploaded, tz), url.origin);
 		return new Response(request.method === "HEAD" ? null : html, {
 			headers: {
 				"content-type": "text/html; charset=utf-8",
@@ -166,18 +218,21 @@ async function handleGet(request: Request, env: Env, url: URL, name: string): Pr
 		const headers = new Headers();
 		obj.writeHttpMetadata(headers);
 		headers.set("etag", obj.httpEtag);
-		headers.set("cache-control", "public, max-age=86400");
+		headers.set("cache-control", IMAGE_CACHE);
 		headers.set("vary", "Accept, Sec-Fetch-Dest");
 		headers.set("x-content-type-options", "nosniff");
 		headers.set("content-security-policy", "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'");
-		if (!("body" in obj)) return new Response(null, { status: 304, headers });
+		if (!("body" in obj)) return new Response(null, { status: preconditionStatus(request.headers, obj), headers });
 		return new Response(request.method === "HEAD" ? null : obj.body, { headers });
 	}
 	return text("Not found", 404);
 }
 
 async function handleKeep(env: Env, name: string): Promise<Response> {
-	if (await env.BUCKET.head(`keep/${name}`)) return text(`OK: already kept`);
+	if (await env.BUCKET.head(`keep/${name}`)) {
+		await env.BUCKET.delete(`tmp/${name}`);
+		return text("OK: already kept");
+	}
 	const obj = await env.BUCKET.get(`tmp/${name}`);
 	if (!obj) return err("Not found", 404);
 	// Buffer: R2 put() needs a known length; images are capped at 25 MB.
@@ -190,9 +245,10 @@ async function handleKeep(env: Env, name: string): Promise<Response> {
 }
 
 async function handleDelete(env: Env, name: string): Promise<Response> {
-	const key = await findObject(env, name);
-	if (!key) return err("Not found", 404);
-	await env.BUCKET.delete(key);
+	const keys = [`keep/${name}`, `tmp/${name}`];
+	const found = await Promise.all(keys.map((k) => env.BUCKET.head(k)));
+	if (!found.some(Boolean)) return err("Not found", 404);
+	await env.BUCKET.delete(keys);
 	return text("OK: deleted");
 }
 
@@ -201,7 +257,7 @@ export default {
 		const url = new URL(request.url);
 		const { pathname } = url;
 		const method = request.method;
-		const authed = () => keyMatches(url.searchParams.get("key"), env.UPLOAD_KEY);
+		const authed = () => keyMatches(requestKey(request, url), env.UPLOAD_KEY);
 
 		if (pathname === "/upload") {
 			if (method !== "POST") return err("Method not allowed", 405);

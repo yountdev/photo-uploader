@@ -3,7 +3,7 @@
 	"name": "photo-uploader",
 	"main": "src/index.ts",
 	"compatibility_date": "2026-12-01",
-	"observability": { "enabled": true },
+	"observability": { "enabled": true, "redact_query_string": true },
 	"r2_buckets": [{ "binding": "BUCKET", "bucket_name": "photo-uploads" }],
 	// Secret (not in this file): UPLOAD_KEY — set with `npx wrangler secret put UPLOAD_KEY`
 }
