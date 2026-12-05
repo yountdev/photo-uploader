@@ -30,8 +30,6 @@ openssl rand -base64 32 | tr -d '/+=' | npx wrangler secret put UPLOAD_KEY
 npm run deploy
 ```
 
-Once `img.example.com` is an active Cloudflare zone, uncomment the `routes` entry in `wrangler.jsonc` and deploy again.
-
 ## Connecting an app
 
 Point any screenshot or photo app that supports a custom upload URL at:
